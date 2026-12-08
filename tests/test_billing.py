@@ -264,3 +264,20 @@ def test_delta_facture_summary_and_time_of_use_mode(month_run_dir, tariff, tou_t
     net = total_1 * 1.19 + 3000 * 1.19 + 3.5 + 31 * 960 * 0.010
     assert perfect.error_tnd == 0 and perfect.tariff_mode == "time_of_use"
     assert perfect.actual_bill_tnd == pytest.approx(net, abs=0.01)
+
+
+def test_runs_are_pooled_and_the_newest_run_replaces_a_repeated_model(tmp_path, tariff):
+    days = ["2025-01-01", "2025-01-02", "2025-01-03"]
+    old, new = tmp_path / "20260101T000000Z_aaaaaaaa", tmp_path / "20260201T000000Z_bbbbbbbb"
+    old.mkdir(), new.mkdir()
+    _frame("Perfect", "val", days).to_parquet(old / "Perfect_val.parquet")
+    _frame("Perfect", "val", days, scale=1.5).to_parquet(new / "Perfect_val.parquet")  # re-run of the same name
+    _frame("Deep_v2", "val", days[:2], scale=1.1).to_parquet(new / "Deep_v2_val.parquet")  # underscore in the name
+    _frame("Broken", "val", days, nan=True).to_parquet(old / "Broken_val.parquet")
+    table, unavailable = delta_facture([old, new], tariff)
+    assert set(table.model) == {"Perfect", "Deep_v2"} and set(unavailable) == {"Broken/val"}
+    assert set(table.run_id) == {new.name}  # every row comes from the newest run holding that model
+    assert set(table.days_covered) == {2}  # common days across the pooled models
+    assert table[table.model == "Perfect"].iloc[0].kwh_error_pct == pytest.approx(50.0)
+    single, _ = delta_facture(old, tariff)  # one directory still works and keeps its own run id
+    assert set(single.run_id) == {old.name}

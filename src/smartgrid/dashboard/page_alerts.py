@@ -71,7 +71,7 @@ def _forecast_s(base, df) -> None:
     alerts = logic.forecast_s_alerts(peaks, sub)
     if (alerts["windows_above_subscription"] > 0).any():
         bad = alerts[alerts["windows_above_subscription"] > 0]
-        st.error("🔴 Forecast S above the subscription: " + ", ".join(f"{m} ({s})" for m, s in zip(bad["model"], bad["split"])))
+        st.error("🔴 Forecast S above the subscription: " + ", ".join(f"{logic.display_name(m)} ({s})" for m, s in zip(bad["model"], bad["split"])))
     elif (alerts["windows_90_to_100_pct"] > 0).any():
         st.warning("🟠 Forecast S above 90 % of the subscription for some models.")
     else:
@@ -79,10 +79,10 @@ def _forecast_s(base, df) -> None:
                    f"Highest forecast peak: {alerts['peak_forecast_s_kva'].max():,.0f} kVA.")
     if df is not None and not df.empty:
         st.caption(f"For context, the highest measured S_avg in the whole history is {df['S_avg'].max():,.0f} kVA.")
-    st.dataframe(alerts, hide_index=True, width="stretch")
+    st.dataframe(alerts.assign(model=alerts["model"].map(logic.display_name)), hide_index=True, width="stretch")
     unavailable = [m for m in logic.MODEL_ORDER if all((m, s) not in files for s in ("val", "test"))]
     if unavailable:
-        st.caption("No predictions for: " + ", ".join(unavailable) + ".")
+        st.caption("No predictions for: " + ", ".join(logic.display_name(m) for m in unavailable) + ".")
 
 
 def _imputed(df) -> None:

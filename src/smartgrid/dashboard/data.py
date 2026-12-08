@@ -134,6 +134,27 @@ def forecast_s_peaks(files: Tuple[Tuple[str, str, str, float], ...]) -> pd.DataF
     return pd.DataFrame(rows)
 
 
+@st.cache_data(show_spinner=False)
+def s_window_maxima(files: Tuple[Tuple[str, str, str, float], ...]) -> Dict[Tuple[str, str], pd.DataFrame]:
+    """(model, split) -> per scored window: origin, max predicted S, max true S. A file that cannot be read,
+    or has no scored window, is left out (the caller reports it as 'no result')."""
+    import pyarrow.parquet as pq
+
+    out = {}
+    for model, split, path, _ in files:
+        try:
+            t = pq.read_table(path, columns=["origin_timestamp", "is_scored", "pred_S_avg", "true_S_avg"])
+            pred, true = _window_matrix(t.column("pred_S_avg")), _window_matrix(t.column("true_S_avg"))
+        except Exception:
+            continue
+        ok = t.column("is_scored").to_numpy(zero_copy_only=False).astype(bool)
+        ok &= np.isfinite(pred).all(axis=1) & np.isfinite(true).all(axis=1)
+        if ok.any():
+            out[(model, split)] = pd.DataFrame({"origin": t.column("origin_timestamp").to_pandas()[ok].to_numpy(),
+                                                "pred_max": pred[ok].max(axis=1), "true_max": true[ok].max(axis=1)})
+    return out
+
+
 def _window_matrix(column) -> np.ndarray:
     col = column.combine_chunks()
     return col.values.to_numpy(zero_copy_only=False).reshape(len(col), -1).astype(float)

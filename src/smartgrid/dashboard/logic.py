@@ -16,19 +16,24 @@ FIT_BUDGET_SECONDS = 1800.0
 
 # Fixed entity colours (reference categorical slots, light mode). A colour never follows rank.
 SPLIT_COLOURS = {"val": "#257de0", "test": "#f47230"}
-MODEL_ORDER = [
+BASE_ORDER = [
     "Persistence", "SeasonalNaiveDaily", "SeasonalNaiveWeekly", "RandomForest", "XGBoost", "SVR",
     "GRU", "TCN", "Transformer",
 ]
+# A variant is a retrained deep model: it keeps its base model's colour (and family) and differs in line style.
+VARIANTS = {"_v2": "longer training", "_peak": "peak-aware loss"}
+VARIANT_DASH = {"": "solid", "_v2": "dash", "_peak": "dot"}
+MODEL_ORDER = [m + v for m in BASE_ORDER for v in ("", *VARIANTS) if v == "" or m in ("GRU", "TCN", "Transformer")]
 SLOTS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-MODEL_COLOURS = {m: SLOTS[i % len(SLOTS)] for i, m in enumerate(MODEL_ORDER)}
+MODEL_COLOURS = {m: SLOTS[i % len(SLOTS)] for i, m in enumerate(BASE_ORDER)}
 INK, MUTED = "#191919", "#666666"
 
 FAMILIES = {
-    "Persistence": "Baseline", "SeasonalNaiveDaily": "Baseline", "SeasonalNaiveWeekly": "Baseline",
-    "RandomForest": "Tree ensemble", "XGBoost": "Tree ensemble", "SVR": "Kernel",
-    "GRU": "Deep learning", "LSTM": "Deep learning", "TCN": "Deep learning", "Transformer": "Deep learning",
+    "Persistence": "baseline", "SeasonalNaiveDaily": "baseline", "SeasonalNaiveWeekly": "baseline",
+    "RandomForest": "classical ML", "XGBoost": "classical ML", "SVR": "classical ML",
+    "GRU": "recurrent", "LSTM": "recurrent", "TCN": "convolutional", "Transformer": "attention",
 }
+REFERENCE_MODEL = "SeasonalNaiveDaily"
 
 METRICS = {
     "WAPE (%)": "wape_pct", "MAE": "mae", "RMSE": "rmse", "R²": "r2",
@@ -37,14 +42,33 @@ METRICS = {
 }
 
 
+def split_variant(model: str):
+    """'GRU_v2' -> ('GRU', '_v2'); a name without a known variant suffix is its own base."""
+    for suffix in VARIANTS:
+        if model.endswith(suffix) and len(model) > len(suffix):
+            return model[: -len(suffix)], suffix
+    return model, ""
+
+
 def model_colour(model: str) -> str:
-    if model in MODEL_COLOURS:
-        return MODEL_COLOURS[model]
-    return SLOTS[(len(MODEL_ORDER) + sum(map(ord, model))) % len(SLOTS)]
+    base, _ = split_variant(model)
+    if base in MODEL_COLOURS:
+        return MODEL_COLOURS[base]
+    return SLOTS[(len(BASE_ORDER) + sum(map(ord, base))) % len(SLOTS)]
+
+
+def model_dash(model: str) -> str:
+    return VARIANT_DASH.get(split_variant(model)[1], "solid")
 
 
 def family_of(model: str) -> str:
-    return FAMILIES.get(model, "Other")
+    return FAMILIES.get(split_variant(model)[0], "other")
+
+
+def display_name(model: str) -> str:
+    """Plain-words label: 'GRU_v2' -> 'GRU (longer training)'."""
+    base, suffix = split_variant(model)
+    return f"{base} ({VARIANTS[suffix]})" if suffix else model
 
 
 def sort_models(models) -> List[str]:
@@ -90,6 +114,7 @@ def benchmark_status(n_scored, fit_seconds) -> str:
 def prepare_benchmark(raw: pd.DataFrame) -> pd.DataFrame:
     df = raw.copy()
     df["family"] = df["model"].map(family_of)
+    df["model_label"] = df["model"].map(display_name)
     df["status"] = [benchmark_status(n, f) for n, f in zip(df["n_scored_windows"], df["fit_seconds"])]
     bad = df["status"] != "ok"
     metric_cols = [c for c in METRICS.values() if c in df.columns and c != "fit_seconds"]
@@ -173,3 +198,42 @@ def imputed_days(df: pd.DataFrame) -> pd.DataFrame:
     g = g[g["imputed_rows"] > 0].copy()
     g["share_pct"] = 100 * g["imputed_rows"] / g["rows"]
     return g.rename_axis("day").reset_index()
+
+
+# ---- peak shrinkage -------------------------------------------------------------------------
+
+def peak_shrinkage(maxima: Dict, reference: str = REFERENCE_MODEL) -> pd.DataFrame:
+    """Per (model, split): mean(max predicted S) / mean(max true S) over the windows the model scored.
+
+    `maxima[(model, split)]` is a frame with `origin`, `pred_max`, `true_max` (finite scored windows only).
+    When the reference model has scored windows for the split, only origins both models scored are used, so
+    every model is compared on the same days; otherwise the model's own windows are used."""
+    rows = []
+    for (model, split), m in maxima.items():
+        ref = maxima.get((reference, split))
+        paired = m if ref is None or model == reference else m[m["origin"].isin(ref["origin"])]
+        n = len(paired)
+        ratio = float(paired["pred_max"].mean() / paired["true_max"].mean()) if n and paired["true_max"].mean() > 0 else np.nan
+        rows.append(dict(model=model, split=split, windows=n, mean_max_pred_s=float(paired["pred_max"].mean()) if n else np.nan,
+                         mean_max_true_s=float(paired["true_max"].mean()) if n else np.nan, ratio=ratio,
+                         paired=bool(ref is not None and model != reference)))
+    return pd.DataFrame(rows, columns=["model", "split", "windows", "mean_max_pred_s", "mean_max_true_s", "ratio", "paired"])
+
+
+# ---- financial: best model per month ---------------------------------------------------------
+
+def best_model_per_month(delta: pd.DataFrame) -> pd.DataFrame:
+    """For each month, the model with the smallest absolute bill error (TND), and how it compares to the rest."""
+    need = {"model", "split", "month", "abs_error_tnd", "error_tnd", "abs_error_pct"}
+    if delta is None or delta.empty or need - set(delta.columns):
+        return pd.DataFrame(columns=["split", "month", "best_model", "abs_error_tnd", "error_pct", "runner_up", "models"])
+    d = delta.dropna(subset=["abs_error_tnd"])
+    rows = []
+    for (split, month), g in d.groupby(["split", "month"]):
+        g = g.sort_values("abs_error_tnd")
+        best = g.iloc[0]
+        rows.append(dict(split=split, month=month, best_model=best["model"], abs_error_tnd=float(best["abs_error_tnd"]),
+                         error_pct=float(best["error_pct"]) if "error_pct" in g else np.nan,
+                         runner_up=g.iloc[1]["model"] if len(g) > 1 else "", models=len(g),
+                         partial=bool(g["under_95"].iloc[0]) if "under_95" in g else False))
+    return pd.DataFrame(rows).sort_values("month").reset_index(drop=True)

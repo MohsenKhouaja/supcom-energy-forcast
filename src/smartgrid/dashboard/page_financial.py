@@ -35,7 +35,7 @@ def render(base) -> None:
         return
     delta = logic.with_coverage(raw)
     c1, c2, c3 = st.columns(3)
-    model = c1.selectbox("Model", logic.sort_models(delta["model"]))
+    model = c1.selectbox("Model", logic.sort_models(delta["model"]), format_func=logic.display_name)
     months = sorted(delta.loc[delta["model"] == model, "month"].unique())
     month = c2.selectbox("Month", months, index=len(months) - 1)
     row = delta[(delta["model"] == model) & (delta["month"] == month)].iloc[0]
@@ -46,11 +46,12 @@ def render(base) -> None:
                    "Both bills use the same covered days with the full monthly premium, so they are not full-month bills.")
     _ledger(row)
     _drivers(row)
+    _best_per_month(delta)
     _table(delta)
 
 
 def _ledger(row: pd.Series) -> None:
-    st.subheader(f"{row['model']} · {row['month']}: actual vs predicted, by tariff line")
+    st.subheader(f"{logic.display_name(row['model'])} · {row['month']}: actual vs predicted, by tariff line")
     tariff = None
     actual, pred = logic.month_ledgers(row, tariff)
     a, p = logic.ledger(actual), logic.ledger(pred)
@@ -83,12 +84,33 @@ def _drivers(row: pd.Series) -> None:
     st.caption("Energy error moves the bill almost one-for-one; the cos φ line is smaller (each 0.01 is 0.5 % of energy).")
 
 
+def _best_per_month(delta: pd.DataFrame) -> None:
+    st.subheader("Best model per month")
+    best = logic.best_model_per_month(delta)
+    if best.empty:
+        st.info("There are not enough rows to name a best model per month.")
+        return
+    shown = best.assign(best_model=best["best_model"].map(logic.display_name),
+                        runner_up=best["runner_up"].map(lambda m: logic.display_name(m) if m else ""),
+                        note=best["partial"].map({True: "⚠ partial month (<95 %)", False: ""}))
+    st.dataframe(shown[["month", "split", "best_model", "abs_error_tnd", "error_pct", "runner_up", "models", "note"]],
+                 hide_index=True, width="stretch",
+                 column_config={"abs_error_tnd": st.column_config.NumberColumn("absolute error (TND)", format="%.0f"),
+                                "error_pct": st.column_config.NumberColumn("signed error (%)", format="%+.1f"),
+                                "models": st.column_config.NumberColumn("models compared")})
+    wins = best[~best["partial"]]["best_model"].value_counts()
+    if not wins.empty:
+        st.caption("Full-coverage months won: " + ", ".join(f"{logic.display_name(m)} {n}" for m, n in wins.items())
+                   + ". The best model is the one with the smallest absolute bill error that month.")
+
+
 def _table(delta: pd.DataFrame) -> None:
     st.subheader("All months")
     models = logic.sort_models(delta["model"])
-    chosen = st.multiselect("Models", models, default=models)
+    chosen = st.multiselect("Models", models, default=models, format_func=logic.display_name)
     d = delta[delta["model"].isin(chosen)].copy()
     d["flag"] = d["under_95"].map({True: "⚠ partial (<95 %)", False: ""})
+    d["model"] = d["model"].map(logic.display_name)
     st.dataframe(d[[c for c in SHOW if c in d.columns]], hide_index=True, width="stretch",
                  column_config={"coverage_pct": st.column_config.ProgressColumn("coverage", min_value=0, max_value=100, format="%.0f %%")})
     full = d[~d["under_95"]]
@@ -98,6 +120,7 @@ def _table(delta: pd.DataFrame) -> None:
     from smartgrid.billing.delta_facture import summarize
 
     s = summarize(full.drop(columns=["coverage_pct", "under_95", "flag"]).assign(coverage=full["coverage_pct"] / 100))
+    s["model"] = s["model"].map(logic.display_name)
     st.markdown("**Headline: months with at least 95 % coverage only**")
     st.dataframe(s[s["split"] == "all"][["model", "months", "mape_pct", "mean_error_pct", "mae_tnd", "mean_kwh_error_pct"]],
                  hide_index=True, width="stretch")
