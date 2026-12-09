@@ -6,22 +6,26 @@
 
 This repository is the implementation workspace for Project 2 of the SUP'COM Smart Grid assignment. Its purpose is to turn monthly SInERT exports into a reproducible forecasting benchmark, a verified STEG billing comparison, and an interactive decision-support dashboard.
 
-The repository is currently at the **foundation milestone (approximately 10%)**: the plan, architecture, package skeleton, stable data/model contracts, privacy rules, and initial tests exist. Data-dependent work deliberately waits for the first real Excel export.
+The repository holds the **final implementation**: the SInERT history is ingested and audited, and a benchmark covers the six planned model families (seasonal baselines, tree models, GRU, TCN and Transformer; SVR not evaluated within its compute budget and SARIMAX not done). A billing engine reproduces the September 2026 STEG invoice and scores every model by its bill error, and a Streamlit dashboard presents the results; the written report and the demo are delivered separately from this repository.
 
 ## 1. Current state
 
-| Area | State | Evidence / next gate |
+| Area | State | Evidence |
 |---|---|---|
 | Scope and architecture | Done | This README; official requirements traced to PDF pp. 5-8 |
 | Repository foundation | Done | Python package, module boundaries, ignores, tests |
 | Stable contracts | Done | 15-minute cadence, 672-step context, 11 inputs, 4 targets |
-| Raw-data ingestion | Blocked by data | Inspect one real workbook before defining column mappings |
-| EDA and cleaning | Not started | Starts after ingestion audit |
-| Forecasting benchmark | Not started | Starts with `t-96` and `t-672` baselines |
-| STEG billing | Planned | Validate the supplied September 2026 invoice first |
-| Dashboard | Planned | Built only after metrics and billing APIs stabilize |
+| Raw-data ingestion | Done | [INGESTION.md](reports/INGESTION.md), [AUDIT.md](reports/AUDIT.md) |
+| EDA and cleaning | Done | [EDA.md](reports/EDA.md); academic calendar is reconstructed, not official ([CALENDAR.md](reports/CALENDAR.md)) |
+| Splits, features and lazy windows | Done | [WINDOWS.md](reports/WINDOWS.md) |
+| Benchmark schema and baselines | Done | [BENCHMARK_SCHEMA.md](reports/BENCHMARK_SCHEMA.md), [BASELINES.md](reports/BASELINES.md) (Persistence, SeasonalNaiveDaily, SeasonalNaiveWeekly) |
+| Tree models | Done, except SVR | Random Forest and XGBoost: [FORECAST_ML.md](reports/FORECAST_ML.md). **SVR not evaluated**: it hit its 1800 s compute budget without converging, so it has no scores |
+| Statistical model (SARIMAX) | Not done | Planned in section 5; no implementation and no benchmark rows |
+| Deep models | Done | GRU, TCN, Transformer and the `_v2` (longer training) and `GRU_peak` (peak-aware loss) variants, one representative per family: [FORECAST_DL.md](reports/FORECAST_DL.md), [PEAK_SHRINKAGE.md](reports/PEAK_SHRINKAGE.md) |
+| STEG billing engine | Done (uniform tariff) | Reconciled to the September 2026 invoice; ΔFacture for all 12 evaluated models: [BILLING.md](reports/BILLING.md). Time-of-use rates are unknown, so that mode is unavailable |
+| Dashboard | Done | Streamlit app in `src/smartgrid/dashboard/` (benchmark, financial, history and alerts pages) |
 
-The percentage is a planning estimate, not a performance claim. No model has been trained and no experimental result is claimed.
+The percentage is no longer a planning estimate: ingestion, benchmark, billing and dashboard are built. Results are reported only in the linked `reports/*.md` files; test numbers are descriptive and were not used for selection.
 
 ## 2. Scope boundaries and decisions
 
@@ -196,23 +200,23 @@ flowchart LR
     W5 --> W6[Week 6<br/>dashboard + report + demo]
 ```
 
-| Week | Engineering outcome | Completion evidence |
-|---:|---|---|
-| 1 | Inspect one workbook; build canonical ingestion; audit units/cadence/meter semantics | Data dictionary, validation report, ingestion tests, first audit notebook |
-| 2 | Cleaning policy, EDA, 7 calendar features, temporal splits, windows, persistence | Reproducible plots, shape/leakage tests, baseline table |
-| 3 | SARIMAX and classical ML benchmark | Same test period, saved configs/predictions, comparison table |
-| 4 | Representative recurrent, convolutional, and attention/hybrid models | Four-output tests, checkpoints, parameter/time evidence |
-| 5 | Tariff engine, invoice fixture, financial comparison, model ranking | Exact ledger test and `delta_bill` benchmark |
-| 6 | Streamlit dashboard, documented findings, consumption recommendations | End-to-end demo, final report, clean test run |
+| Week | Engineering outcome | Completion evidence | Status |
+|---:|---|---|---|
+| 1 | Inspect one workbook; build canonical ingestion; audit units/cadence/meter semantics | Data dictionary, validation report, ingestion tests, first audit notebook | Done: [AUDIT.md](reports/AUDIT.md), [INGESTION.md](reports/INGESTION.md) |
+| 2 | Cleaning policy, EDA, 7 calendar features, temporal splits, windows, persistence | Reproducible plots, shape/leakage tests, baseline table | Done: [EDA.md](reports/EDA.md), [CALENDAR.md](reports/CALENDAR.md), [WINDOWS.md](reports/WINDOWS.md), [BASELINES.md](reports/BASELINES.md) |
+| 3 | SARIMAX and classical ML benchmark | Same test period, saved configs/predictions, comparison table | Partly done: Random Forest and XGBoost in [FORECAST_ML.md](reports/FORECAST_ML.md); **SVR not evaluated (budget); SARIMAX not done** |
+| 4 | Representative recurrent, convolutional, and attention/hybrid models | Four-output tests, checkpoints, parameter/time evidence | Done: GRU, TCN, Transformer, `_v2` and `GRU_peak` in [FORECAST_DL.md](reports/FORECAST_DL.md), [PEAK_SHRINKAGE.md](reports/PEAK_SHRINKAGE.md). Predictions are saved; model weights were not persisted |
+| 5 | Tariff engine, invoice fixture, financial comparison, model ranking | Exact ledger test and `delta_bill` benchmark | Done (uniform tariff only): [BILLING.md](reports/BILLING.md) |
+| 6 | Streamlit dashboard, documented findings, consumption recommendations | End-to-end demo, final report, clean test run | Dashboard done; the written report and demo are not recorded here |
 
 ### Milestone gates
 
-- **M0 - Foundation ready (current):** repository, architecture, contracts, tests.
-- **M1 - Data trustworthy:** meaning, cadence, missingness, resets, and meter scope documented.
-- **M2 - Benchmark valid:** common splits/windows and seasonal baselines verified.
-- **M3 - Models comparable:** required families emit the same target contract.
-- **M4 - Financial result valid:** real invoice fixture reproduced before predicted billing.
-- **M5 - Delivery ready:** dashboard, report, recommendations, and reproducibility checks pass.
+- **M0 - Foundation ready:** repository, architecture, contracts, tests. *Reached.*
+- **M1 - Data trustworthy:** meaning, cadence, missingness, resets, and meter scope documented. *Reached* ([AUDIT.md](reports/AUDIT.md), [INGESTION.md](reports/INGESTION.md)).
+- **M2 - Benchmark valid:** common splits/windows and seasonal baselines verified. *Reached* ([WINDOWS.md](reports/WINDOWS.md), [BASELINES.md](reports/BASELINES.md), [BENCHMARK_SCHEMA.md](reports/BENCHMARK_SCHEMA.md)).
+- **M3 - Models comparable:** required families emit the same target contract. *Partly reached:* tree and deep families do; SVR has no scores and SARIMAX is not done.
+- **M4 - Financial result valid:** real invoice fixture reproduced before predicted billing. *Reached* for the uniform tariff ([BILLING.md](reports/BILLING.md)).
+- **M5 - Delivery ready:** dashboard, report, recommendations, and reproducibility checks pass. *Open:* the dashboard exists; the written report and recommendations are not recorded here.
 
 ## 8. Repository layout
 
@@ -241,19 +245,17 @@ Folders are present as stable seams, but empty abstractions are intentionally av
 
 ## 9. Development workflow
 
-Recommended focused branches:
+Branches merged into `main`:
 
-```text
-main
-├── feat/data-ingestion
-├── feat/eda
-├── feat/calendar-features
-├── feat/baselines
-├── feat/forecast-ml
-├── feat/forecast-dl
-├── feat/steg-billing
-└── feat/dashboard
-```
+- `feat/data-audit` - inspection of the SInERT history and data-quality report.
+- `feat/data-ingestion` - canonical 15-minute grid, imputation and demand-register handling.
+- `feat/eda` - observed energy behaviour and split feasibility.
+- `feat/windows` - calendar features, leakage-safe splits and lazy 672 x 11 windows.
+- `feat/baselines` - seasonal baselines and the physical-unit evaluation harness.
+- `feat/forecast-ml` - Random Forest, XGBoost and the budgeted SVR benchmark.
+- `feat/steg-billing` - STEG tariff engine, September 2026 golden invoice test and ΔFacture.
+- `feat/forecast-dl` - GRU, TCN, Transformer, longer-training and peak-aware variants, peak-shrinkage diagnostic.
+- `feat/dashboard` - read-only Streamlit dashboard, with the deep models added to ΔFacture.
 
 For each branch: define acceptance checks, implement the smallest coherent slice, run tests/lint, inspect the diff, record evidence, then review before merging. Raw files and generated model artifacts are never committed.
 
@@ -285,18 +287,22 @@ Four pages: History, Benchmark arena, Financial, Alerts. It reads local files on
 `reports/benchmark.csv`, `data/predictions/runs/`, `reports/DELTA_FACTURE.csv`) and shows a notice for any that are missing.
 Set `SMARTGRID_ROOT` to point at another checkout. Smoke test: `python -m pytest tests/test_dashboard.py`.
 
-## 11. Data-arrival checklist - immediate next step
+## 11. How to reproduce
 
-Place **one copied sample** in `data/raw/` without renaming or editing it, then create `feat/data-ingestion` and answer these questions before writing a general loader:
+**Data.** The raw SInERT exports (about 1.1 GB, CSV and XLSX) are not in Git. They live in `data/raw/` on the compute machine (a university VM) next to the generated `data/processed/` and `data/predictions/` folders; all three are gitignored. Only code, configs and `reports/` are versioned. Run everything from the repository root with `PYTHONPATH=src`, in an environment with numpy, pandas, pyarrow, scikit-learn, xgboost and (for the deep models) torch with a GPU.
 
-- What are the workbook sheets, headers, units, timestamp locale, and missing-value markers?
-- Is one workbook/sheet one meter, or are multiple meter IDs mixed?
-- Are timestamps unique, sorted, and regularly spaced at 15 minutes?
-- Are `Ea`/`Er` cumulative counters or interval values? Are there resets or rollover?
-- How do `Pmax`/`Smax` evolve, and when are their maxima reset?
-- Do workbook totals reconcile with any trustworthy monthly aggregate/invoice?
+Run the stages in this order; each reads the outputs of the one before:
 
-The first notebook will be `notebooks/01_data_audit.ipynb`. It will show structure, coverage, gaps, duplicates, distributions, counter differences, and candidate reset behavior before any imputation or feature engineering.
+1. Audit: `python scripts/audit_dataset.py` (see its docstring for `--extract` and `--self-test`)
+2. Ingestion: `python scripts/ingest_dataset.py --splits configs/splits.yaml`
+3. Windows: `python scripts/build_windows.py`
+4. Baselines: `python scripts/run_baselines.py --git-commit <rev>`
+5. Tree models and SVR: `python scripts/run_forecast_ml.py --phase <curve|train|evaluate>`, then `python scripts/report_forecast_ml.py`
+6. Deep models: `python -m smartgrid.models.dl.run --root . --phase all --git-commit <rev>`, then `python -m smartgrid.models.dl.run_v2 --root . --phase all --git-commit <rev>`; `--phase report` renders `FORECAST_DL.md` and `PEAK_SHRINKAGE.md`
+7. Billing: `python -m smartgrid.billing.delta_facture` (writes `reports/DELTA_FACTURE.csv`)
+8. Dashboard: `streamlit run src/smartgrid/dashboard/app.py` (see section 10 for its dependencies)
+
+Results and their definitions are in the linked `reports/*.md` files; `reports/benchmark.csv` holds every model's metrics.
 
 ## 12. Requirement traceability
 
