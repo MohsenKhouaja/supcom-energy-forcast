@@ -1,0 +1,48 @@
+{
+  "_note": "JSON syntax (valid YAML 1.2), same convention as calendar.yaml and splits.yaml. Decimal values are strings so money is never a binary float. 1 mill = 0.001 TND.",
+  "version": "steg-mv-uniform-2026-09",
+  "currency": "TND",
+  "evidence": "September 2026 STEG medium-voltage invoice, read by the project owner; every line below reconciles to its net. TVA applies to Total 1 (energy + power-factor adjustment) and Total 2 (power premium). The RTT contribution is fixed. The municipal surtaxe is not taxed.",
+  "subscribed_power_kva": "600",
+  "uniform": {
+    "energy_mill_per_kwh": "291",
+    "power_premium_mill_per_kva_month": "5000",
+    "surtaxe_mill_per_kwh": "10",
+    "tva_pct": "19",
+    "rtt_contribution_tnd": "3.500",
+    "power_factor": {
+      "reference": "0.90",
+      "step": "0.01",
+      "adjustment_pct_per_step": "0.5",
+      "cos_phi_decimals": 2,
+      "cos_phi_rounding": "round",
+      "max_steps": null,
+      "applies_to": "energy charge"
+    }
+  },
+  "time_of_use": {
+    "_note": "Scenario mode, kept separate from uniform. No time-of-use rates were evidenced by the invoice, so none are invented: energy_mill_per_kwh stays null and the engine refuses to bill until real values are entered. Premium, power factor and surtaxe are inherited from uniform. Rules are tried in order (first match wins); hour is the start hour of the 15-minute interval, weekdays use Monday=0, months are 1-12; omitted keys match everything.",
+    "status": "unconfigured",
+    "default_period": "off_peak",
+    "rules": [
+      {"period": "peak", "start_hour": 17, "end_hour": 22},
+      {"period": "day", "start_hour": 7, "end_hour": 17}
+    ],
+    "energy_mill_per_kwh": {"peak": null, "day": null, "off_peak": null}
+  },
+  "golden_invoice": {
+    "label": "STEG medium-voltage invoice, 09-2026",
+    "inputs": {"kwh": "101065", "kvarh": "38162", "cos_phi": "0.94", "subscribed_power_kva": "600"},
+    "lines_tnd": {
+      "energy": "29409.915",
+      "pf_adjustment": "-588.198",
+      "tva_consumption": "5476.126",
+      "power_premium": "3000.000",
+      "tva_redevance": "570.000",
+      "rtt": "3.500",
+      "surtaxe": "1010.650"
+    },
+    "totals_tnd": {"total_1": "28821.717", "total_2": "3000.000", "total_3": "7060.276"},
+    "net_tnd": "38881.993"
+  }
+}

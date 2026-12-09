@@ -274,6 +274,17 @@ Install dependencies by phase rather than all at once, for example:
 python -m pip install -e '.[data,eda,dev]'
 ```
 
+### Run the dashboard (read-only)
+
+```bash
+python -m venv .venv && .venv/Scripts/python -m pip install streamlit plotly pandas numpy pyarrow
+.venv/Scripts/streamlit run src/smartgrid/dashboard/app.py     # Linux/macOS: .venv/bin/streamlit
+```
+
+Four pages: History, Benchmark arena, Financial, Alerts. It reads local files only (`data/processed/em_virtual.parquet`,
+`reports/benchmark.csv`, `data/predictions/runs/`, `reports/DELTA_FACTURE.csv`) and shows a notice for any that are missing.
+Set `SMARTGRID_ROOT` to point at another checkout. Smoke test: `python -m pytest tests/test_dashboard.py`.
+
 ## 11. Data-arrival checklist - immediate next step
 
 Place **one copied sample** in `data/raw/` without renaming or editing it, then create `feat/data-ingestion` and answer these questions before writing a general loader:
