@@ -1,5 +1,6 @@
 """Dashboard smoke test: every page renders, with the real local data and with none at all."""
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -13,7 +14,7 @@ sys.path.insert(0, str(REPO / "src"))
 pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-from smartgrid.dashboard import logic  # noqa: E402
+from smartgrid.dashboard import glossary, logic  # noqa: E402
 
 APP = str(REPO / "src" / "smartgrid" / "dashboard" / "app.py")
 PAGES = ["History", "Benchmark arena", "Financial", "Alerts"]
@@ -38,6 +39,58 @@ def test_every_page_loads_with_no_data_at_all(tmp_path, monkeypatch):
     at = _visit_every_page()
     at.sidebar.radio(key="page").set_value("History").run()
     assert any("not found" in i.value for i in at.info)
+
+
+def _synthetic_root(root: Path) -> None:
+    """Small made-up meter and forecast files (plus the committed reports) so every chart is actually drawn."""
+    (root / "reports").mkdir()
+    for name in ("benchmark.csv", "DELTA_FACTURE.csv"):
+        shutil.copy(REPO / "reports" / name, root / "reports" / name)
+    ts = pd.date_range("2025-01-01", periods=96 * 40, freq="15min")
+    dea = 10 + 5 * np.sin(np.arange(len(ts)) * 2 * np.pi / 96)
+    dea_r = np.where(ts.month == 1, 8.0, 2.0)  # January has a low power factor
+    (root / "data" / "processed").mkdir(parents=True)
+    pd.DataFrame({"timestamp": ts, "dEa": dea, "dEr": dea_r, "P_avg": 4 * dea, "S_avg": 4 * np.hypot(dea, dea_r),
+                  "PF": 0.9, "is_imputed": np.arange(len(ts)) % 500 < 20}).to_parquet(root / "data" / "processed" / "em_virtual.parquet")
+    run = root / "data" / "predictions" / "runs" / "20250101T000000Z_synthetic"
+    run.mkdir(parents=True)
+    origins = pd.date_range("2025-02-01", periods=3, freq="1D")
+    for model in ("SeasonalNaiveDaily", "XGBoost", "GRU", "TCN_v2", "Transformer"):
+        for split in ("val", "test"):
+            frame = {"origin_timestamp": origins, "target_start": origins + pd.Timedelta(minutes=15),
+                     "is_scored": [True] * 3}
+            for channel in ("dEa", "dEr", "P_avg", "S_avg"):
+                frame[f"true_{channel}"] = [np.linspace(10, 100, 96)] * 3
+                frame[f"pred_{channel}"] = [np.linspace(12, 90, 96)] * 3
+            pd.DataFrame(frame).to_parquet(run / f"{model}_{split}.parquet")
+
+
+def test_every_page_draws_its_charts_and_explanations(tmp_path, monkeypatch):
+    _synthetic_root(tmp_path)
+    monkeypatch.setenv("SMARTGRID_ROOT", str(tmp_path))
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    charts = {"History": 4, "Benchmark arena": 3, "Financial": 1, "Alerts": 2}
+    for name in PAGES:
+        at.sidebar.radio(key="page").set_value(name).run()
+        assert not at.exception, (name, [e.value for e in at.exception])
+        labels = [e.label for e in at.expander]
+        assert "What is on this page" in labels and "Glossary" in labels, name
+        assert len(at.get("plotly_chart")) == charts[name], name
+        assert sum(c.value.startswith("**How to read this:**") for c in at.caption) == charts[name], name
+        controls = [*at.selectbox, *at.multiselect, *at.radio, *at.checkbox, *at.select_slider, *at.date_input]
+        assert all(c.help for c in controls), (name, [c.label for c in controls if not c.help])
+
+
+def test_glossary_covers_every_term_the_pages_name():
+    assert all(k in glossary.TERMS for _, keys in glossary.PAGE_INFO.values() for k in keys)
+    assert set(glossary.PAGE_INFO) == set(PAGES)
+
+
+def test_one_colour_per_model_family():
+    assert logic.model_colour("RandomForest") == logic.model_colour("XGBoost") == logic.model_colour("SVR")
+    assert logic.model_colour("Persistence") == logic.model_colour("SeasonalNaiveWeekly")
+    assert len({logic.model_colour(m) for m in ("Persistence", "XGBoost", "GRU", "TCN", "Transformer")}) == 5
+    assert logic.forecast_label("GRU") == "Forecast: GRU, recurrent network"
 
 
 def test_failed_fit_is_labelled_not_zero():

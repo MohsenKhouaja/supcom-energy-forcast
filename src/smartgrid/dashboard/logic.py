@@ -14,8 +14,6 @@ PF_THRESHOLD = 0.90
 MIN_COVERAGE = 0.95
 FIT_BUDGET_SECONDS = 1800.0
 
-# Fixed entity colours (reference categorical slots, light mode). A colour never follows rank.
-SPLIT_COLOURS = {"val": "#257de0", "test": "#f47230"}
 BASE_ORDER = [
     "Persistence", "SeasonalNaiveDaily", "SeasonalNaiveWeekly", "RandomForest", "XGBoost", "SVR",
     "GRU", "TCN", "Transformer",
@@ -24,16 +22,23 @@ BASE_ORDER = [
 VARIANTS = {"_v2": "longer training", "_peak": "peak-aware loss"}
 VARIANT_DASH = {"": "solid", "_v2": "dash", "_peak": "dot"}
 MODEL_ORDER = [m + v for m in BASE_ORDER for v in ("", *VARIANTS) if v == "" or m in ("GRU", "TCN", "Transformer")]
-SLOTS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-MODEL_COLOURS = {m: SLOTS[i % len(SLOTS)] for i, m in enumerate(BASE_ORDER)}
-INK, MUTED = "#191919", "#666666"
-
 FAMILIES = {
     "Persistence": "baseline", "SeasonalNaiveDaily": "baseline", "SeasonalNaiveWeekly": "baseline",
     "RandomForest": "classical ML", "XGBoost": "classical ML", "SVR": "classical ML",
     "GRU": "recurrent", "LSTM": "recurrent", "TCN": "convolutional", "Transformer": "attention",
 }
 REFERENCE_MODEL = "SeasonalNaiveDaily"
+
+# One colour per model family on every page. Models of the same family differ by name and line style.
+FAMILY_COLOURS = {
+    "baseline": "#8c8c8c", "classical ML": "#008300", "recurrent": "#3987e5",
+    "convolutional": "#c98500", "attention": "#d55181", "other": "#7f6ad8",
+}
+FAMILY_LABELS = {
+    "baseline": "Baseline", "classical ML": "Tree / classical ML", "recurrent": "Recurrent network",
+    "convolutional": "Convolutional network", "attention": "Attention network", "other": "Other model",
+}
+MEMBER_DASH = {"SeasonalNaiveDaily": "dash", "SeasonalNaiveWeekly": "dot", "XGBoost": "dash", "SVR": "dot"}
 
 METRICS = {
     "WAPE (%)": "wape_pct", "MAE": "mae", "RMSE": "rmse", "R²": "r2",
@@ -51,14 +56,12 @@ def split_variant(model: str):
 
 
 def model_colour(model: str) -> str:
-    base, _ = split_variant(model)
-    if base in MODEL_COLOURS:
-        return MODEL_COLOURS[base]
-    return SLOTS[(len(BASE_ORDER) + sum(map(ord, base))) % len(SLOTS)]
+    return FAMILY_COLOURS[family_of(model)]
 
 
 def model_dash(model: str) -> str:
-    return VARIANT_DASH.get(split_variant(model)[1], "solid")
+    base, suffix = split_variant(model)
+    return VARIANT_DASH[suffix] if suffix else MEMBER_DASH.get(base, "solid")
 
 
 def family_of(model: str) -> str:
@@ -69,6 +72,13 @@ def display_name(model: str) -> str:
     """Plain-words label: 'GRU_v2' -> 'GRU (longer training)'."""
     base, suffix = split_variant(model)
     return f"{base} ({VARIANTS[suffix]})" if suffix else model
+
+
+def forecast_label(model: str) -> str:
+    """Legend wording: 'GRU' -> 'Forecast: GRU, recurrent network'."""
+    family = FAMILY_LABELS[family_of(model)]
+    phrase = family if family.startswith("Tree") else family.lower()
+    return f"Forecast: {display_name(model)}, {phrase}"
 
 
 def sort_models(models) -> List[str]:
