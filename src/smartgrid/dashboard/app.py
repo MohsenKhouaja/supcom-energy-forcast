@@ -14,11 +14,14 @@ if str(SRC) not in sys.path:  # lets `streamlit run` find the package without in
 
 import streamlit as st  # noqa: E402
 
-from smartgrid.dashboard import data, glossary, page_alerts, page_benchmark, page_financial, page_history  # noqa: E402
+from smartgrid.dashboard import (data, glossary, page_alerts, page_benchmark, page_compare,  # noqa: E402
+                                 page_financial, page_history, page_monthly)
 
 PAGES = {
     "History": page_history,
+    "Monthly view": page_monthly,
     "Benchmark arena": page_benchmark,
+    "Compare models": page_compare,
     "Financial": page_financial,
     "Alerts": page_alerts,
 }
@@ -34,7 +37,8 @@ def main() -> None:
     base = data.root()
     st.sidebar.title("Smart-grid dashboard")
     page = st.sidebar.radio("Choose a page", list(PAGES), key="page",
-                            help="History: measured use. Benchmark arena: model accuracy. "
+                            help="History: measured use. Monthly view: one month against the models. "
+                                 "Benchmark arena: model accuracy. Compare models: your own comparison. "
                                  "Financial: effect on the bill. Alerts: what needs attention.")
     glossary.sidebar_glossary()
     st.sidebar.caption("Read-only. Data stays on this machine.")

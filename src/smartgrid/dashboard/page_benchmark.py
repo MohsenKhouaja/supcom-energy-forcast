@@ -38,6 +38,7 @@ def render(base) -> None:
     st.header("Benchmark arena: which model forecasts best?")
     glossary.page_intro("Benchmark arena")
     st.markdown(glossary.SPLIT_NOTE)
+    glossary.model_inputs()
     raw = data.load_benchmark(base)
     files = data.prediction_files(base)
     if raw is None or raw.empty:

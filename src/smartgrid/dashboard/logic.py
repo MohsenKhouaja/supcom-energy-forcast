@@ -82,8 +82,9 @@ def forecast_label(model: str) -> str:
 
 
 def sort_models(models) -> List[str]:
-    known = [m for m in MODEL_ORDER if m in set(models)]
-    return known + sorted(set(models) - set(known))
+    present = set(models.unique() if isinstance(models, pd.Series) else models)  # a column can be very long
+    known = [m for m in MODEL_ORDER if m in present]
+    return known + sorted(present - set(known))
 
 
 # ---- history ---------------------------------------------------------------------------------
@@ -92,10 +93,11 @@ FREQ = {"15 min": "15min", "Hourly": "1h", "Daily": "1D"}
 
 
 def resample(df: pd.DataFrame, freq: str) -> pd.DataFrame:
-    """dEa is summed (kWh per bin); P_avg and S_avg are averaged; imputed_rows counts imputed 15-min rows."""
+    """dEa and dEr are summed (kWh, kvarh per bin); P_avg and S_avg are averaged; imputed_rows counts imputed 15-min rows."""
     g = df.set_index("timestamp").resample(FREQ[freq])
     out = pd.DataFrame({
         "dEa": g["dEa"].sum(min_count=1),
+        "dEr": g["dEr"].sum(min_count=1),
         "P_avg": g["P_avg"].mean(),
         "S_avg": g["S_avg"].mean(),
         "imputed_rows": g["is_imputed"].sum(),
@@ -247,3 +249,231 @@ def best_model_per_month(delta: pd.DataFrame) -> pd.DataFrame:
                          runner_up=g.iloc[1]["model"] if len(g) > 1 else "", models=len(g),
                          partial=bool(g["under_95"].iloc[0]) if "under_95" in g else False))
     return pd.DataFrame(rows).sort_values("month").reset_index(drop=True)
+
+
+# ---- month-by-month consumption overview ----------------------------------------------------
+
+def month_overview(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per calendar month of the measured series.
+
+    kWh and peak S use every row (imputed included); cos phi uses non-imputed rows only, computed from the
+    month's sum of dEa and dEr as on the bill. Changes compare calendar months, so a missing month gives no
+    value rather than a comparison with whatever row happens to come before."""
+    month = df["timestamp"].dt.to_period("M")
+    g = df.groupby(month)
+    out = pd.DataFrame({
+        "days": df["timestamp"].dt.floor("D").groupby(month).nunique(),
+        "kwh": g["dEa"].sum(min_count=1),
+        "peak_s_kva": g["S_avg"].max(),
+        "imputed_readings": g["is_imputed"].sum(),
+    })
+    real = df[~df["is_imputed"].astype(bool)]
+    sums = real.groupby(real["timestamp"].dt.to_period("M"))[["dEa", "dEr"]].sum()
+    out["cos_phi"] = pd.Series({m: cos_phi_of(r.dEa, r.dEr) for m, r in sums.iterrows()}, dtype=float)
+    for name, column in (("kwh", "kwh"), ("peak", "peak_s_kva")):
+        for suffix, months in (("prev", 1), ("year", 12)):
+            earlier = out[column].reindex(out.index - months).to_numpy(dtype=float)
+            now = out[column].to_numpy(dtype=float)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out[f"{name}_vs_{suffix}_pct"] = np.where(earlier > 0, 100 * (now / earlier - 1), np.nan)
+    out.index = out.index.astype(str)
+    return out.rename_axis("month").reset_index()
+
+
+def spans(flags: pd.Series) -> list:
+    """[(start, end)] of consecutive flagged days; `flags` is a boolean series on a daily index."""
+    out, start, previous = [], None, None
+    for day, flag in flags.items():
+        if start is not None and (not flag or day - previous != pd.Timedelta(days=1)):
+            out.append((start, previous + pd.Timedelta(days=1)))
+            start = None
+        if flag:
+            start = day if start is None else start
+            previous = day
+    if start is not None:
+        out.append((start, previous + pd.Timedelta(days=1)))
+    return out
+
+
+# ---- window statistics and metrics -----------------------------------------------------------
+
+STEP = pd.Timedelta(minutes=15)
+SUMS = ["n", "abs_err", "sq_err", "abs_true", "sum_true", "sq_true", "pde_sum", "pde_n", "max_pred_s", "max_true_s"]
+# metric key -> (label, decimals, direction); direction: "low", "high" or "one" (closest to 1.0 is best)
+COMPARE_METRICS = {
+    "wape": ("WAPE (%)", 3, "low"), "mae": ("MAE", 3, "low"), "rmse": ("RMSE", 3, "low"),
+    "r2": ("R\u00b2", 4, "high"), "pde_s": ("PDE_S (%)", 3, "low"), "peak_ratio": ("Peak ratio", 3, "one"),
+}
+
+
+def window_stats(true: np.ndarray, pred: np.ndarray, true_s: np.ndarray, pred_s: np.ndarray) -> pd.DataFrame:
+    """Additive statistics of each forecast window ([n,96] arrays, finite windows only).
+
+    Summing them over any set of windows gives exactly the metrics the benchmark harness computes on it."""
+    error = pred - true
+    max_true, max_pred = true_s.max(axis=1), pred_s.max(axis=1)
+    valid = max_true > 0
+    return pd.DataFrame({
+        "n": np.full(len(true), true.shape[1] if true.ndim == 2 else 0),
+        "abs_err": np.abs(error).sum(axis=1), "sq_err": (error ** 2).sum(axis=1),
+        "abs_true": np.abs(true).sum(axis=1), "sum_true": true.sum(axis=1), "sq_true": (true ** 2).sum(axis=1),
+        "pde_sum": np.where(valid, np.abs(max_pred - max_true) / np.where(valid, max_true, 1.0), 0.0),
+        "pde_n": valid.astype(int), "max_pred_s": max_pred, "max_true_s": max_true,
+    })
+
+
+def aggregate_stats(stats: pd.DataFrame, by) -> pd.DataFrame:
+    """WAPE, MAE, RMSE, R2, PDE_S and peak ratio for each group of windows."""
+    grouped = stats.groupby(by, sort=True)
+    t = grouped[SUMS].sum()
+    out = pd.DataFrame({"windows": grouped.size()}, index=t.index)
+
+    def ratio(a, b):
+        return (a / b.where(b > 0)).astype(float)
+
+    out["wape"] = 100 * ratio(t["abs_err"], t["abs_true"])
+    out["mae"] = ratio(t["abs_err"], t["n"])
+    out["rmse"] = np.sqrt(ratio(t["sq_err"], t["n"]))
+    sst = t["sq_true"] - t["sum_true"] ** 2 / t["n"]
+    out["r2"] = 1 - ratio(t["sq_err"], sst)
+    out["pde_s"] = 100 * ratio(t["pde_sum"], t["pde_n"])
+    out["peak_ratio"] = ratio(t["max_pred_s"], t["max_true_s"])
+    return out.reset_index()
+
+
+def badness(values, metric: str):
+    """Turns a metric into 'smaller is better' so rankings and winners work the same way for all of them."""
+    direction = COMPARE_METRICS[metric][2]
+    if direction == "high":
+        return -values
+    return (values - 1).abs() if direction == "one" else values
+
+
+def pairwise(monthly: pd.DataFrame, a: str, b: str, metric: str) -> pd.DataFrame:
+    """Month by month: model A, model B, difference (A - B) and which one wins. Months lacking either are left out."""
+    wide = monthly[monthly["model"].isin([a, b])].pivot(index="month", columns="model", values=metric)
+    if a not in wide or b not in wide:
+        return pd.DataFrame(columns=["month", "a", "b", "difference", "winner"])
+    wide = wide.dropna(subset=[a, b])
+    bad_a, bad_b = badness(wide[a], metric), badness(wide[b], metric)
+    winner = np.where(bad_a < bad_b, a, np.where(bad_b < bad_a, b, "tie"))
+    return pd.DataFrame({"month": wide.index, "a": wide[a].to_numpy(), "b": wide[b].to_numpy(),
+                         "difference": (wide[a] - wide[b]).to_numpy(), "winner": winner})
+
+
+def pair_with_reference(stats: pd.DataFrame, reference: str = REFERENCE_MODEL):
+    """Keep, per split, the origins the reference model scored (the pairing of reports/FORECAST_DL.md).
+
+    Returns (stats, splits_without_reference); a split with no reference keeps each model's own windows."""
+    parts, unpaired = [], []
+    for split, group in stats.groupby("split", sort=False):
+        origins = group.loc[group["model"] == reference, "origin"]
+        if origins.empty:
+            unpaired.append(split)
+            parts.append(group)
+        else:
+            parts.append(group[group["origin"].isin(origins)])
+    return (pd.concat(parts, ignore_index=True) if parts else stats), unpaired
+
+
+def midnight_common(stats: pd.DataFrame) -> pd.DataFrame:
+    """Day-ahead basis: origins at 00:00 that every available model scored, per split (as the bill does)."""
+    night = stats[(stats["origin"].dt.hour == 0) & (stats["origin"].dt.minute == 0)]
+    parts = []
+    for _, group in night.groupby("split", sort=False):
+        counts = group.groupby("origin")["model"].nunique()
+        parts.append(group[group["origin"].isin(counts[counts == group["model"].nunique()].index)])
+    return pd.concat(parts, ignore_index=True) if parts else night
+
+
+# ---- day-ahead series ------------------------------------------------------------------------
+
+def day_ahead_series(origins: pd.DatetimeIndex, values: np.ndarray) -> pd.Series:
+    """Tile 00:00 windows into one series indexed by interval END: step k of an origin is origin + k * 15 min."""
+    if len(origins) == 0:
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    offsets = (np.arange(1, values.shape[1] + 1) * STEP.value).astype("timedelta64[ns]")
+    times = (origins.to_numpy().astype("datetime64[ns]")[:, None] + offsets[None, :]).ravel()
+    return pd.Series(values.ravel(), index=pd.DatetimeIndex(times))
+
+
+def month_grid(month: str) -> pd.DatetimeIndex:
+    """Interval-end timestamps of a month: (first day 00:00, first day of next month 00:00]."""
+    period = pd.Period(month, freq="M")
+    return pd.date_range(period.start_time + STEP, (period + 1).start_time, freq=STEP)
+
+
+def bin_series(series: pd.Series, freq: str, total: bool) -> pd.Series:
+    """Resample interval-end values by the interval they cover. A period with no value stays a gap (NaN)."""
+    shifted = series.copy()
+    shifted.index = series.index - STEP
+    grouped = shifted.resample(FREQ[freq])
+    return grouped.sum(min_count=1) if total else grouped.mean()
+
+
+def best_of_families(benchmark: Optional[pd.DataFrame], available, families, channel: str = "dEa") -> Optional[str]:
+    """Available model of the given families with the lowest VALIDATION WAPE (test is never used to choose)."""
+    pool = [m for m in sort_models(available) if family_of(m) in families]
+    if not pool:
+        return None
+    if benchmark is not None and {"model", "split", "channel", "wape_pct"} <= set(benchmark.columns):
+        rows = benchmark[(benchmark["split"] == "val") & (benchmark["channel"] == channel)
+                         & benchmark["model"].isin(pool)].dropna(subset=["wape_pct"])
+        if not rows.empty:
+            return rows.sort_values("wape_pct")["model"].iloc[0]
+    return pool[0]
+
+
+# ---- agreement with reports/FORECAST_DL.md ---------------------------------------------------
+
+REPORT_SECTIONS = {"## Results: validation": "val", "## Test (descriptive only)": "test", "### v1 vs v2": "val"}
+
+
+def parse_report(text: str) -> Dict:
+    """{(split, model, metric): value} for the paired WAPE ('wape:dEa') and PDE_S ('pde_s') tables."""
+    out, split, header = {}, None, None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("## "):
+            split, header = None, None
+        if line.startswith("#"):
+            split = next((v for k, v in REPORT_SECTIONS.items() if line.startswith(k)), split)
+            if line.startswith("### ") and not line.startswith(tuple(REPORT_SECTIONS)) and split == "val":
+                header = None
+            continue
+        if split is None or not line.startswith("|"):
+            header = None
+            continue
+        cells = [c.strip().strip("*") for c in line.strip("|").split("|")]
+        if cells[0] == "Model":
+            header = cells
+            continue
+        if header is None or cells[0].startswith("-"):
+            continue
+        for name, cell in zip(header[1:], cells[1:]):
+            if name in ("dEa", "dEr", "P_avg", "S_avg"):
+                metric = f"wape:{name}"
+            elif name.startswith("WAPE "):
+                metric = f"wape:{name[5:]}"
+            elif name in ("PDE_S %", "PDE_S"):
+                metric = "pde_s"
+            else:
+                continue
+            try:
+                out[(split, cells[0], metric)] = float(cell)
+            except ValueError:
+                pass
+    return out
+
+
+def check_against_report(computed: pd.DataFrame, reference: Dict, channel: str, tolerance: float = 0.00051) -> pd.DataFrame:
+    """`computed` has one row per (model, split) with 'wape' (for `channel`) and 'pde_s'."""
+    rows = []
+    for _, r in computed.iterrows():
+        for metric, column in ((f"wape:{channel}", "wape"), ("pde_s", "pde_s")):
+            expected = reference.get((r["split"], r["model"], metric))
+            if expected is None:
+                continue
+            rows.append(dict(model=r["model"], split=r["split"], metric=metric, dashboard=float(r[column]),
+                             report=expected, matches=bool(abs(r[column] - expected) <= tolerance)))
+    return pd.DataFrame(rows, columns=["model", "split", "metric", "dashboard", "report", "matches"])

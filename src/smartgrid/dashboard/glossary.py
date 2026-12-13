@@ -82,6 +82,17 @@ ACRONYMS = [
 ]
 
 PAGE_INFO = {
+    "Monthly view": (
+        "Takes one month at a time: how consumption evolved from month to month, what each model forecast for the "
+        "chosen month next to what was measured, and which model did best.",
+        ["splits", "families", "dEa", "dEr", "P_avg", "S_avg", "cos_phi", "is_imputed", "WAPE", "MAE", "RMSE",
+         "PDE", "peak_ratio"],
+    ),
+    "Compare models": (
+        "Lets you choose the period, months, quantity, metric and models, then ranks the models and shows how they "
+        "compare month by month and two by two.",
+        ["splits", "families", "dEa", "dEr", "P_avg", "S_avg", "WAPE", "MAE", "RMSE", "R2", "PDE", "peak_ratio"],
+    ),
     "History": (
         "Shows the electricity actually measured over time, and where the data had gaps that were filled in.",
         ["dEa", "P_avg", "S_avg", "is_imputed"],
@@ -147,6 +158,35 @@ def showing(*parts: str) -> None:
 
 def _definitions(keys) -> str:
     return "\n".join(f"- **{TERMS[k][0]}**: {TERMS[k][1]}" for k in keys)
+
+
+MODEL_INPUTS = """
+**What the deep models read: 11 features at each 15-minute step**
+
+- **dEa, dEr:** active and reactive energy of the step.
+- **P_avg, S_avg:** average active and apparent power of the step.
+- **Hour (sine and cosine):** time of day written as a circle, so 23:45 sits next to 00:00.
+- **Weekday (sine and cosine):** day of the week written the same way.
+- **Day of year (sine and cosine):** position in the seasons.
+- **Non-working-day flag:** 1 on weekends, public holidays and vacations (reconstructed calendar).
+
+**What the tree models read: 64 features per forecast step**
+
+- **32 lags:** the 4 electrical values at 8 earlier times (now, 15, 30, 45 and 60 minutes, 1, 2 and 7 days before).
+- **24 rolling statistics:** mean and spread of the 4 electrical values over the last hour, day and week.
+- **7 calendar features of the target time:** hour, weekday and day of year (sine and cosine) and the non-working flag.
+- **Horizon step:** which of the 96 future steps is being forecast (1 to 96).
+
+**Window**
+
+- **Input:** 672 steps, the last 7 days (the deep models read all of them).
+- **Output:** 96 steps, the next 24 hours, for dEa, dEr, P_avg and S_avg.
+"""
+
+
+def model_inputs() -> None:
+    with st.expander("Model inputs"):
+        st.markdown(MODEL_INPUTS)
 
 
 def page_intro(page: str) -> None:
