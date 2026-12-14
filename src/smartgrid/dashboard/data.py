@@ -1,7 +1,8 @@
 """Read-only loaders for the dashboard. Every loader returns None (or an empty result) when a source is missing.
 
 Sources (local only, never written): data/processed/em_virtual.parquet, reports/benchmark.csv,
-data/predictions/runs/*/*.parquet, reports/DELTA_FACTURE.csv. SMARTGRID_ROOT overrides the repo root.
+data/predictions/runs/*/*.parquet, reports/DELTA_FACTURE.csv. SMARTGRID_ROOT overrides the repo root;
+reports and configs missing under it are read from the repository (the demo data pack holds data/ only).
 """
 
 from __future__ import annotations
@@ -30,12 +31,17 @@ def _stamp(path: Path) -> float:
     return path.stat().st_mtime if path.exists() else 0.0
 
 
+def report_path(base: Path, name: str) -> Path:
+    path = base / "reports" / name
+    return path if path.exists() else REPO_ROOT / "reports" / name
+
+
 def source_paths(base: Path) -> Dict[str, Path]:
     return {
         "EM_VIRTUAL": base / "data" / "processed" / "em_virtual.parquet",
-        "Benchmark": base / "reports" / "benchmark.csv",
+        "Benchmark": report_path(base, "benchmark.csv"),
         "Predictions": base / "data" / "predictions" / "runs",
-        "ΔFacture": base / "reports" / "DELTA_FACTURE.csv",
+        "ΔFacture": report_path(base, "DELTA_FACTURE.csv"),
     }
 
 
@@ -260,5 +266,5 @@ def non_working_days(base: Path, days: pd.DatetimeIndex) -> Optional[pd.Series]:
 
 
 def report_text(base: Path, name: str = "FORECAST_DL.md") -> Optional[str]:
-    path = base / "reports" / name
+    path = report_path(base, name)
     return path.read_text(encoding="utf-8") if path.exists() else None
