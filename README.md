@@ -1,328 +1,287 @@
-# SUP'COM Smart Grid AI - Project 2
+# SUP'COM Smart Grid AI, Project 2: energy forecasting and STEG billing
 
-> **Project plan and engineering architecture**
->
-> *Evaluation approfondie, Benchmark multi-criteres et Modelisation IA pour la prediction energetique et l'estimation de la facturation de SUP'COM*
+- Forecasts the next 24 hours (96 quarter-hours) of active energy (ΔEa), reactive energy (ΔEr), active power (P_avg) and apparent power (S_avg), from the SInERT history of July 2022 to February 2026.
+- On validation, Random Forest is the most accurate on ΔEa, P_avg and S_avg (WAPE 14.80 %, 14.83 %, 14.36 %); GRU is statistically tied with it on S_avg.
+- GRU predicts the 24-hour peak better than Random Forest (peak demand error 13.20 % against 18.66 %), but every learned model still underestimates it.
+- The billing engine reproduces the September 2026 STEG invoice to the millime. The forecast bill is closest with the daily seasonal-naive baseline (1.46 % error), then GRU (2.23 %).
+- Not established: SVR did not finish, SARIMAX was not run, the academic calendar is reconstructed, and no real invoice falls inside the data period.
 
-This repository is the implementation workspace for Project 2 of the SUP'COM Smart Grid assignment. Its purpose is to turn monthly SInERT exports into a reproducible forecasting benchmark, a verified STEG billing comparison, and an interactive decision-support dashboard.
+Contents: [Review without running anything](#review-without-running-anything) · [Run the dashboard](#run-the-dashboard) · [Results](#results) · [Limitations](#limitations) · [Repository map and tags](#repository-map-and-tags) · [Full reproduction](#full-reproduction)
 
-The repository holds the **final implementation**: the SInERT history is ingested and audited, and a benchmark covers the six planned model families (seasonal baselines, tree models, GRU, TCN and Transformer; SVR not evaluated within its compute budget and SARIMAX not done). A billing engine reproduces the September 2026 STEG invoice and scores every model by its bill error, and a Streamlit dashboard presents the results; the written report and the demo are delivered separately from this repository.
+## Review without running anything
 
-## 1. Current state
+### Key results
 
-| Area | State | Evidence |
+WAPE is total absolute error divided by total actual value; lower is better. Validation is September 2024 to May 2025.
+
+| Question | Best on validation | Compare with |
 |---|---|---|
-| Scope and architecture | Done | This README; official requirements traced to PDF pp. 5-8 |
-| Repository foundation | Done | Python package, module boundaries, ignores, tests |
-| Stable contracts | Done | 15-minute cadence, 672-step context, 11 inputs, 4 targets |
-| Raw-data ingestion | Done | [INGESTION.md](reports/INGESTION.md), [AUDIT.md](reports/AUDIT.md) |
-| EDA and cleaning | Done | [EDA.md](reports/EDA.md); academic calendar is reconstructed, not official ([CALENDAR.md](reports/CALENDAR.md)) |
-| Splits, features and lazy windows | Done | [WINDOWS.md](reports/WINDOWS.md) |
-| Benchmark schema and baselines | Done | [BENCHMARK_SCHEMA.md](reports/BENCHMARK_SCHEMA.md), [BASELINES.md](reports/BASELINES.md) (Persistence, SeasonalNaiveDaily, SeasonalNaiveWeekly) |
-| Tree models | Done, except SVR | Random Forest and XGBoost: [FORECAST_ML.md](reports/FORECAST_ML.md). **SVR not evaluated**: it hit its 1800 s compute budget without converging, so it has no scores |
-| Statistical model (SARIMAX) | Not done | Planned in section 5; no implementation and no benchmark rows |
-| Deep models | Done | GRU, TCN, Transformer and the `_v2` (longer training) and `GRU_peak` (peak-aware loss) variants, one representative per family: [FORECAST_DL.md](reports/FORECAST_DL.md), [PEAK_SHRINKAGE.md](reports/PEAK_SHRINKAGE.md) |
-| STEG billing engine | Done (uniform tariff) | Reconciled to the September 2026 invoice; ΔFacture for all 12 evaluated models: [BILLING.md](reports/BILLING.md). Time-of-use rates are unknown, so that mode is unavailable |
-| Dashboard | Done | Streamlit app in `src/smartgrid/dashboard/` (benchmark, financial, history and alerts pages) |
+| Active energy ΔEa (WAPE) | Random Forest, 14.80 % | GRU, 15.50 % |
+| Reactive energy ΔEr (WAPE) | Seasonal-naive daily, 29.34 % | TCN, 30.91 % |
+| Active power P_avg (WAPE) | Random Forest, 14.83 % | GRU, 15.46 % |
+| Apparent power S_avg (WAPE) | Random Forest, 14.36 % | GRU, 14.45 % |
+| Peak apparent power (PDE_S) | GRU with peak-aware loss, 11.81 % | GRU, 13.20 % |
+| Monthly bill (mean absolute error, 6 months from validation and test) | Seasonal-naive daily, 1.46 % | GRU, 2.23 % |
 
-The percentage is no longer a planning estimate: ingestion, benchmark, billing and dashboard are built. Results are reported only in the linked `reports/*.md` files; test numbers are descriptive and were not used for selection.
+Source files: [FORECAST_DL.md](reports/FORECAST_DL.md), [PEAK_SHRINKAGE.md](reports/PEAK_SHRINKAGE.md), [BILLING.md](reports/BILLING.md), [benchmark.csv](reports/benchmark.csv), [DELTA_FACTURE.csv](reports/DELTA_FACTURE.csv).
 
-## 2. Scope boundaries and decisions
+### Dashboard screenshots
 
-### Confirmed
+The dashboard is read-only and has six pages: History, Monthly view, Benchmark arena, Compare models, Financial and Alerts. There is no screenshot of Benchmark arena or Financial; their figures are in the [Results](#results) tables.
 
-- Input cadence is **15 minutes** (96 samples/day).
-- Initial raw working schema is `timestamp`, `Ea`, `Er`, `Pmax`, `Smax`.
-- Model context is **672 steps** (7 days) with **11 variables** per step.
-- The 11 inputs are 4 electrical variables plus 7 timestamp-derived calendar/cyclical variables.
-- Deep-learning models jointly predict `delta_Ea`, `delta_Er`, `Pmax`, and `Smax`.
-- Evaluation is chronological and leakage-safe; every model uses the same held-out periods.
-- PF is deferred during initial ingestion, but remains required later for billing and alerts.
-- Reusable logic belongs in `src/`; notebooks are for audit, EDA, and explanation.
+**History**: measured use by 15 minutes, hour or day, with gap-filled data and non-working days marked.
 
-### Open decisions - do not hard-code yet
+![History page](docs/screenshots/01_history.png)
 
-- Whether `Ea` and `Er` are cumulative registers or interval energy.
-- The reset/integration semantics of `Pmax` and `Smax`.
-- Exact Excel column names, sheets, timestamp format, and meter identity.
-- The final set of seven calendar features.
-- Forecast horizon (`H=1`, `H=96`, or another supervisor-approved horizon).
-- Availability and legitimate forecast-time use of weather variables.
-- Effective STEG tariff option/rates and exact demand-exceedance inputs.
+**Monthly view**: one month, measured against the day-ahead forecasts of the chosen models.
 
-### Explicit non-goals for the initial delivery
+![Monthly view page](docs/screenshots/02_monthly.png)
 
-- Live Modbus/device control, power-flow simulation, battery scheduling, RL, or DER dispatch.
-- A database, microservices, Kubernetes, or a separate frontend.
-- Uploading raw institutional data, invoices, account details, checkpoints, or secrets to Git.
-- Selecting a model before a fair benchmark exists.
+**Compare models**: a chosen metric and target, ranked and month by month.
 
-## 3. End-to-end architecture
+![Compare models page](docs/screenshots/04_compare.png)
 
-```mermaid
-flowchart LR
-    A[Monthly SInERT Excel exports] --> B[Schema and provenance validation]
-    B --> C[Semantics audit]
-    C --> D[Cleaning and gap policy]
-    D --> E[Canonical 15-minute dataset]
-    E --> F[EDA and behavior analysis]
-    E --> G[4 electrical + 7 calendar features]
-    G --> H[Chronological splits]
-    H --> I[672-step supervised windows]
+**Alerts**: monthly power factor, forecast demand against the subscribed power, and imputed days.
 
-    I --> J1[Seasonal baselines]
-    I --> J2[SARIMAX]
-    I --> J3[Classical ML]
-    I --> J4[RNN family]
-    I --> J5[CNN / TCN family]
-    I --> J6[Transformer / CNN-LSTM]
+![Alerts page](docs/screenshots/06_alerts.png)
 
-    J1 & J2 & J3 & J4 & J5 & J6 --> K[Common prediction contract]
-    K --> L[Accuracy, peaks, compute metrics]
-    K --> M[STEG tariff engine]
-    E --> M
-    M --> N[Actual vs predicted invoice error]
-    L --> O[Multi-criteria model ranking]
-    N --> O
-    F --> P[Streamlit decision-support dashboard]
-    O --> P
-```
+## Run the dashboard
 
-### Package ownership
+The data is not in Git. It comes as a demo data pack: the processed meter series and the saved forecasts of every model. The dashboard needs no GPU, no model training and no access to the university machine.
 
-```mermaid
-flowchart TB
-    data[smartgrid.data<br/>read, validate, clean] --> features[smartgrid.features<br/>calendar, deltas, windows]
-    features --> models[smartgrid.models<br/>common fit/predict outputs]
-    models --> evaluation[smartgrid.evaluation<br/>physical and compute metrics]
-    models --> billing[smartgrid.billing<br/>tariff ledger]
-    data --> billing
-    evaluation --> dashboard[smartgrid.dashboard<br/>read-only presentation]
-    billing --> dashboard
-```
+You need Python 3.10 or later and an internet connection for the installation. The pack was checked with Python 3.12 on Linux and 3.13 on Windows.
 
-Each layer owns one type of truth. In particular, notebooks and the dashboard consume package APIs; they do not reimplement cleaning, metrics, or billing rules.
+**1. Download** `smartgrid-demo-data.zip` (1,503,727,913 bytes) from OneDrive into the repository root, the folder that contains `src/`.
 
-## 4. Data and prediction contracts
+Link: sent to the reviewer by email (OneDrive, restricted to the reviewer).
 
-### Canonical table
-
-| Field | Unit | Initial meaning | Required audit |
-|---|---:|---|---|
-| `timestamp` | Tunisia local time / documented timezone | Observation time | Parsing, ordering, duplicates, gaps |
-| `Ea` | kWh | Active energy `[ABS]` | Cumulative vs interval; reset/rollover |
-| `Er` | kvarh | Reactive energy `[ABS]` | Cumulative vs interval; reset/rollover |
-| `Pmax` | kW | Maximum active demand | Integration and reset period |
-| `Smax` | kVA | Maximum apparent demand | Integration and reset period |
-
-Original values and source provenance are preserved. Derived deltas are created only after meter semantics are demonstrated from documentation and observed data.
-
-### Supervised interface
-
-```text
-X: [N, 672, 11]
-   672 = 7 days x 96 samples/day
-   11  = 4 electrical + 7 known-at-forecast-time calendar features
-
-y: [N, H, 4]
-   4 = delta_Ea, delta_Er, Pmax, Smax
-   H = configurable and not yet approved
-```
-
-Candidate calendar encoding for later review: sine/cosine pairs for time-of-day, weekday, and annual position, plus `is_weekend`. Academic holidays or study/vacation periods may replace a weak feature if a trustworthy calendar is available.
-
-### Leakage controls
-
-1. Sort and split by time before fitting any learned transformer.
-2. Fit imputation/scaling on training data only.
-3. Use only information available at the forecast origin.
-4. Keep validation/test periods identical across models.
-5. Permit historical context across a split boundary only when it would truly be known; never cross with target labels.
-6. Version the cleaned dataset and record every experiment configuration.
-
-## 5. Benchmark design
-
-Implementation order follows increasing complexity. A later family is not started until the common data and evaluation path works end to end.
-
-| Order | Family | Required candidates | Purpose |
-|---:|---|---|---|
-| 1 | Seasonal baselines | Persistence at `t-96`, `t-672` | Pipeline correctness and minimum benchmark |
-| 2 | Statistical | SARIMAX + valid calendar/weather exogenous data | Interpretable seasonal reference |
-| 3 | Classical ML | Random Forest, XGBoost or LightGBM, SVR | Strong tabular baselines |
-| 4 | Recurrent DL | LSTM, Bi-LSTM, GRU | Sequence representation |
-| 5 | Convolutional/residual DL | CNN-1D, ResNet-1D or TCN | Efficient local/multi-scale patterns |
-| 6 | Attention/hybrid DL | Vanilla Transformer, CNN-LSTM | Long-range/hybrid comparison |
-
-All DL candidates use the same four-output target contract. If six weeks cannot support fair tuning of every named architecture, coverage will be reported transparently and reduced only with supervisor agreement.
-
-### Evaluation matrix
-
-| Dimension | Metrics / evidence |
-|---|---|
-| Global accuracy | MAE, RMSE, MAPE, R2; WAPE or sMAPE when values approach zero |
-| Peak quality | PDE for active/apparent demand; peak timing where meaningful |
-| Financial quality | Signed and absolute `delta_bill` in TND and percent |
-| Frugality | Parameter count, training time, inference time, hardware |
-| Reproducibility | Split dates, seed, config, software versions, saved predictions |
-
-The final ranking is multi-criteria. Lowest forecasting error does not automatically mean lowest invoice error or best operational model.
-
-## 6. Billing architecture
-
-The billing engine is a versioned, testable ledger rather than a single formula.
-
-```mermaid
-flowchart LR
-    Q[Observed or predicted interval energy] --> T[Tariff-period classifier]
-    T --> E[Energy charges]
-    S[Subscribed power and demand evidence] --> P[Power charge / exceedance]
-    F[Verified PF evidence] --> R[PF discount or penalty]
-    E & P & R --> L[Pre-tax ledger]
-    L --> X[Taxes and fixed charges]
-    X --> Z[Total TND]
-```
-
-Planned tariff modes are kept separate:
-
-- **Uniform medium-voltage mode**, evidenced by the supplied September 2026 bill.
-- **Time-of-use scenario**, required by the assignment and configured by effective date.
-
-First acceptance test: reproduce the displayed September 2026 invoice components to the documented rounding precision using decimal money arithmetic. PF and 10-minute exceedance behavior will not be inferred from incompatible 15-minute readings.
-
-## 7. Six-week execution plan
-
-```mermaid
-flowchart LR
-    W1[Week 1<br/>foundation + real data audit] --> W2[Week 2<br/>EDA + features + baselines]
-    W2 --> W3[Week 3<br/>SARIMAX + classical ML]
-    W3 --> W4[Week 4<br/>multi-output DL families]
-    W4 --> W5[Week 5<br/>billing + ranking + ablations]
-    W5 --> W6[Week 6<br/>dashboard + report + demo]
-```
-
-| Week | Engineering outcome | Completion evidence | Status |
-|---:|---|---|---|
-| 1 | Inspect one workbook; build canonical ingestion; audit units/cadence/meter semantics | Data dictionary, validation report, ingestion tests, first audit notebook | Done: [AUDIT.md](reports/AUDIT.md), [INGESTION.md](reports/INGESTION.md) |
-| 2 | Cleaning policy, EDA, 7 calendar features, temporal splits, windows, persistence | Reproducible plots, shape/leakage tests, baseline table | Done: [EDA.md](reports/EDA.md), [CALENDAR.md](reports/CALENDAR.md), [WINDOWS.md](reports/WINDOWS.md), [BASELINES.md](reports/BASELINES.md) |
-| 3 | SARIMAX and classical ML benchmark | Same test period, saved configs/predictions, comparison table | Partly done: Random Forest and XGBoost in [FORECAST_ML.md](reports/FORECAST_ML.md); **SVR not evaluated (budget); SARIMAX not done** |
-| 4 | Representative recurrent, convolutional, and attention/hybrid models | Four-output tests, checkpoints, parameter/time evidence | Done: GRU, TCN, Transformer, `_v2` and `GRU_peak` in [FORECAST_DL.md](reports/FORECAST_DL.md), [PEAK_SHRINKAGE.md](reports/PEAK_SHRINKAGE.md). Predictions are saved; model weights were not persisted |
-| 5 | Tariff engine, invoice fixture, financial comparison, model ranking | Exact ledger test and `delta_bill` benchmark | Done (uniform tariff only): [BILLING.md](reports/BILLING.md) |
-| 6 | Streamlit dashboard, documented findings, consumption recommendations | End-to-end demo, final report, clean test run | Dashboard done; the written report and demo are not recorded here |
-
-### Milestone gates
-
-- **M0 - Foundation ready:** repository, architecture, contracts, tests. *Reached.*
-- **M1 - Data trustworthy:** meaning, cadence, missingness, resets, and meter scope documented. *Reached* ([AUDIT.md](reports/AUDIT.md), [INGESTION.md](reports/INGESTION.md)).
-- **M2 - Benchmark valid:** common splits/windows and seasonal baselines verified. *Reached* ([WINDOWS.md](reports/WINDOWS.md), [BASELINES.md](reports/BASELINES.md), [BENCHMARK_SCHEMA.md](reports/BENCHMARK_SCHEMA.md)).
-- **M3 - Models comparable:** required families emit the same target contract. *Partly reached:* tree and deep families do; SVR has no scores and SARIMAX is not done.
-- **M4 - Financial result valid:** real invoice fixture reproduced before predicted billing. *Reached* for the uniform tariff ([BILLING.md](reports/BILLING.md)).
-- **M5 - Delivery ready:** dashboard, report, recommendations, and reproducibility checks pass. *Open:* the dashboard exists; the written report and recommendations are not recorded here.
-
-## 8. Repository layout
-
-```text
-.
-├── configs/                 # Versioned experiment/tariff configs (added when decisions are made)
-├── data/
-│   ├── raw/                 # Immutable private inputs; ignored
-│   ├── interim/             # Audit/cleaning outputs; ignored
-│   └── processed/           # Model-ready datasets; ignored
-├── docs/
-│   └── references/          # Source inventory, never account details
-├── experiments/             # Reproducible runners and small tracked summaries
-├── notebooks/               # Numbered audit/EDA/explanation notebooks
-├── src/smartgrid/
-│   ├── data/                # Excel reader, schema, quality, cleaning
-│   ├── features/            # Calendar encoding, deltas, temporal windows
-│   ├── models/              # Baselines, statistical, ML, DL
-│   ├── evaluation/          # Metrics, benchmark records, ranking
-│   ├── billing/             # Tariff versions and invoice ledger
-│   └── dashboard/           # Streamlit presentation
-└── tests/                   # Unit and integration tests with synthetic fixtures
-```
-
-Folders are present as stable seams, but empty abstractions are intentionally avoided. Code is added only with its phase.
-
-## 9. Development workflow
-
-Branches merged into `main`:
-
-- `feat/data-audit` - inspection of the SInERT history and data-quality report.
-- `feat/data-ingestion` - canonical 15-minute grid, imputation and demand-register handling.
-- `feat/eda` - observed energy behaviour and split feasibility.
-- `feat/windows` - calendar features, leakage-safe splits and lazy 672 x 11 windows.
-- `feat/baselines` - seasonal baselines and the physical-unit evaluation harness.
-- `feat/forecast-ml` - Random Forest, XGBoost and the budgeted SVR benchmark.
-- `feat/steg-billing` - STEG tariff engine, September 2026 golden invoice test and ΔFacture.
-- `feat/forecast-dl` - GRU, TCN, Transformer, longer-training and peak-aware variants, peak-shrinkage diagnostic.
-- `feat/dashboard` - read-only Streamlit dashboard, with the deep models added to ΔFacture.
-
-For each branch: define acceptance checks, implement the smallest coherent slice, run tests/lint, inspect the diff, record evidence, then review before merging. Raw files and generated model artifacts are never committed.
-
-## 10. Local setup
-
-The foundation has no runtime third-party dependency.
+**2. Verify** the download. The SHA-256 must be `2058d6f742d4337ee8b1767d33b69da6edbc9963e4af8b95121feff4ac362584`.
 
 ```bash
+sha256sum smartgrid-demo-data.zip                  # Linux
+certutil -hashfile smartgrid-demo-data.zip SHA256  # Windows
+```
+
+**3. Unzip** it at the repository root. This creates `data/processed/` and `data/predictions/runs/` (27 parquet files).
+
+```bash
+unzip smartgrid-demo-data.zip   # Linux, macOS
+tar -xf smartgrid-demo-data.zip # Windows (Command Prompt or PowerShell)
+```
+
+On Windows, avoid "Extract All" in Explorer: by default it adds an extra folder level.
+
+**4. Install and launch.**
+
+```bash
+# Linux, macOS
 python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-python -m unittest discover -s tests -v
+.venv/bin/python -m pip install -e ".[dashboard]"
+.venv/bin/python -m smartgrid.dashboard
 ```
 
-Install dependencies by phase rather than all at once, for example:
+```powershell
+# Windows
+py -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dashboard]"
+.venv\Scripts\python -m smartgrid.dashboard
+```
+
+The dashboard opens at <http://127.0.0.1:8501> (or the next free port, shown in the terminal). It listens on this machine only. Stop it with Ctrl+C.
+
+Options: `--data-dir <folder>` if you unzipped the pack somewhere else (the folder that contains `data/`), `--port N`, `--headless` (no browser).
+
+**Optional check.** This opens every page without a browser and compares the numbers shown with the reports. It must end with `RESULT: no exception, no mismatch`.
 
 ```bash
-python -m pip install -e '.[data,eda,dev]'
+.venv/bin/python src/smartgrid/dashboard/check.py       # Linux, macOS
+.venv\Scripts\python src\smartgrid\dashboard\check.py   # Windows
 ```
 
-### Run the dashboard (read-only)
+The size and SHA-256 of every file in the pack are in [docs/DEMO_DATA_MANIFEST.md](docs/DEMO_DATA_MANIFEST.md).
+
+## Results
+
+### Data and protocol
+
+- 14 meters. The main target, EM_VIRTUAL, is the sum of the two transformer boards TGBT_TR1 and TGBT_TR2: 128,544 quarter-hour rows from 2022-07-01 00:00 to 2026-02-28 23:45.
+- The raw export held 135,114 rows; 3,556 empty rows and 3,072 duplicates were dropped. Energy counters are differenced once at ingestion.
+- Gaps of up to 4 slots are filled linearly and gaps of 5 to 96 slots with scaled weekday profiles that match the counter totals; longer gaps stay missing. 377 EM_VIRTUAL rows (0.29 %) are imputed and flagged, and none is used as a label.
+- Each forecast reads 672 steps (7 days) of 11 features (4 electrical, 7 calendar) and predicts 96 steps.
+
+| Split | Period | Rows | Imputed share | Forecast origins |
+|---|---|--:|--:|--:|
+| Train | 2022-07-01 to 2024-08-31 | 76,128 | 0.39 % | 73,640 |
+| Validation | 2024-09-01 to 2025-05-31 | 26,208 | 0.15 % | 25,124 |
+| Test | 2025-06-01 to 2026-02-28 | 26,208 | 0.16 % | 25,500 |
+
+Splits are chronological. Validation is used for model selection and early stopping; test is descriptive only. All tables below use the origins where both the daily seasonal-naive forecast and the model's forecast exist (24,168 on validation, 24,934 on test).
+
+### Benchmark
+
+Validation, WAPE in % (PDE_S: relative error of the 24-hour peak of S_avg). Best value per column in bold.
+
+| Model | ΔEa | ΔEr | P_avg | S_avg | PDE_S | Parameters | Fit time (s) |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Persistence | 23.93 | 32.60 | 23.90 | 22.51 | 26.31 | 0 | 0 |
+| Seasonal-naive daily | 18.20 | **29.34** | 18.16 | 16.87 | 16.54 | 0 | 0 |
+| Seasonal-naive weekly | 22.78 | 41.88 | 22.75 | 20.26 | 20.83 | 0 | 0 |
+| Random Forest | **14.80** | 32.24 | **14.83** | **14.36** | 18.66 | 605,624 | 4,232 |
+| XGBoost | 15.38 | 32.00 | 15.05 | 15.56 | 17.93 | 36,753 | 208 |
+| SVR | not evaluated | | | | | | 1,800 (budget reached) |
+| GRU | 15.50 | 34.30 | 15.46 | 14.45 | **13.20** | 202,752 | 28 |
+| TCN | 16.39 | 30.91 | 16.56 | 16.21 | 14.07 | 213,184 | 42 |
+| Transformer | 15.92 | 37.08 | 15.83 | 16.05 | 13.63 | 163,648 | 10 |
+
+Random Forest and XGBoost use 64 tabular features on CPU. GRU (2 layers, hidden size 128), TCN (dilated causal convolutions) and Transformer (16-step patches) have one joint output head for the four targets. Parameter counts of trees and networks are not comparable.
+
+**Deep against trees** (validation, 95 % day-block bootstrap):
+
+| Target | Best deep | Best tree | Deep minus tree (points) | 95 % interval | Reading |
+|---|---|---|--:|---|---|
+| ΔEa | GRU | Random Forest | +0.71 | [+0.24, +1.21] | Tree lower |
+| ΔEr | TCN | XGBoost | −1.09 | [−2.69, +0.44] | Interval includes 0 |
+| P_avg | GRU | Random Forest | +0.63 | [+0.16, +1.13] | Tree lower |
+| S_avg | GRU | Random Forest | +0.09 | [−0.36, +0.53] | Interval includes 0 |
+
+Deep models are far cheaper to fit than Random Forest (10 to 42 s against 4,232 s) and predict the validation set in about one second or less, against 51 s for Random Forest.
+
+**Test split (descriptive only)**, WAPE in %:
+
+| Model | ΔEa | ΔEr | P_avg | S_avg |
+|---|--:|--:|--:|--:|
+| Persistence | 21.90 | 36.72 | 21.88 | 21.73 |
+| Seasonal-naive daily | 17.38 | **33.40** | 17.36 | 17.13 |
+| Seasonal-naive weekly | 23.66 | 54.25 | 23.64 | 22.45 |
+| Random Forest | **15.20** | 42.47 | **15.30** | **15.37** |
+| XGBoost | 16.19 | 41.42 | 15.88 | 16.24 |
+| GRU | 16.09 | 39.05 | 16.02 | 15.75 |
+| TCN | 17.44 | 35.25 | 17.49 | 17.21 |
+| Transformer | 16.88 | 40.25 | 16.79 | 16.96 |
+
+**Longer training did not help.** In the first runs, validation loss was lowest after 5 to 12 epochs and then rose while training loss kept falling: overfitting, not the 15-minute budget, was the limit. A second recipe (every training window, up to 80 epochs, cosine learning rate, three seeds) gave no consistent gain. GRU got worse on S_avg (15.19 ± 0.27 % against 14.45 %). TCN and Transformer improved by 0.3 to 0.5 points on S_avg but got worse on ΔEr, and neither reached Random Forest. The first-run models remain the reference.
+
+### Peak behaviour
+
+Peak ratio is mean(max predicted S) / mean(max true S) over the validation windows: 1 means unbiased, below 1 means peaks are too low.
+
+| Model | Peak ratio, all windows | Peak ratio, highest-demand quarter | PDE_S (%) |
+|---|--:|--:|--:|
+| Persistence | 0.693 | 0.605 | 26.31 |
+| Seasonal-naive daily | 1.012 | 0.975 | 16.54 |
+| Random Forest | 0.787 | 0.733 | 18.66 |
+| XGBoost | 0.806 | 0.752 | 17.93 |
+| GRU | 0.886 | 0.832 | 13.20 |
+| TCN | 0.881 | 0.801 | 14.07 |
+| Transformer | 0.868 | 0.815 | 13.63 |
+| GRU, peak-aware loss | 0.924 | 0.898 | 11.81 |
+
+- Trees predict peaks about 19 to 21 % too low on average and 25 to 27 % too low in the highest-demand quarter; the first-run deep models are about 11 to 13 % too low.
+- The seasonal-naive forecast has the right peak height because it copies a real earlier day, but its timing is poorer.
+- **Peak-aware loss** (extra weight on the highest P_avg and S_avg targets), compared with the same recipe without it (GRU, longer training), mean of three seeds: validation PDE_S falls from 12.91 ± 0.19 % to 11.62 ± 0.53 % and the peak ratio rises from 0.886 to 0.918; on test, 13.75 % to 13.15 % and 0.888 to 0.931. S_avg WAPE on validation rises from 15.19 % to 15.45 %. Against the first GRU, whose S_avg WAPE is 14.45 %, the accuracy cost is larger (15.53 % for the median seed).
+- A maximum taken from a learned forecast is biased low and is not an unbiased peak-demand estimate. Part of the shortfall in the highest quarter is regression to the mean, so compare models with each other, not with 1.
+
+### STEG billing and ΔFacture
+
+**Invoice reconciliation.** The engine reproduces every line of the September 2026 medium-voltage invoice (101,065 kWh, 38,162 kvarh, cos φ 0.94, 600 kVA subscribed), and tests assert it.
+
+| Line | Rule | Amount (TND) |
+|---|---|--:|
+| Energy | 101,065 kWh × 291 mill/kWh | 29,409.915 |
+| Power-factor bonus | 0.5 % of energy per 0.01 of cos φ above 0.90 | −588.198 |
+| Total 1 | Energy + bonus | 28,821.717 |
+| Power premium (Total 2) | 5,000 mill/kVA × 600 kVA subscribed | 3,000.000 |
+| VAT on consumption | 19 % of Total 1 | 5,476.126 |
+| VAT on premium | 19 % of Total 2 | 570.000 |
+| RTT contribution | Fixed | 3.500 |
+| Municipal surtax | 10 mill/kWh, not taxed | 1,010.650 |
+| Total 3 | VAT + RTT + surtax | 7,060.276 |
+| **Net to pay** | Total 1 + Total 2 + Total 3 | **38,881.993** |
+
+cos φ = kWh / √(kWh² + kvarh²) = 0.9355, rounded to 0.94. Only the subscribed power is billed. No exceedance penalty is charged because its formula is unknown; over the validation and test months the largest apparent power is 303 kVA, below the 600 kVA subscribed.
+
+**ΔFacture.** For each month, day-ahead forecasts starting at 00:00 are placed end to end, the bill is computed from the forecast and from the measurements with the same tariff, and the two are compared. The figures below use the 6 months with at least 95 % of days covered (3 validation, 3 test); the 12 other months are kept in the CSV.
+
+| Model | Mean absolute bill error (%) | Mean error in kWh (%) | Mean absolute error (TND) |
+|---|--:|--:|--:|
+| Seasonal-naive daily | **1.46** | +0.16 | 273 |
+| GRU | 2.23 | +2.12 | 437 |
+| GRU, longer training | 2.39 | +0.12 | 479 |
+| Transformer | 3.17 | +0.94 | 661 |
+| GRU, peak-aware loss | 3.49 | +1.79 | 671 |
+| Transformer, longer training | 3.72 | +4.79 | 723 |
+| Random Forest | 3.80 | −2.97 | 752 |
+| XGBoost | 5.22 | −5.84 | 984 |
+| TCN, longer training | 5.27 | −2.33 | 1,053 |
+| TCN | 5.31 | −4.41 | 1,064 |
+| Persistence | 7.13 | −9.06 | 1,422 |
+| Seasonal-naive weekly | 7.86 | −0.05 | 1,526 |
+| SVR | no result | | |
+
+The bill is driven by total energy and the power-factor step, not by the peak. GRU beats the best tree but not the daily seasonal-naive baseline, which has almost no bias in total energy over a month. Six months is a small sample: read the order, not the decimals.
+
+## Limitations
+
+These results are a first benchmark on one site, one temporal split and one tariff structure.
+
+- **SVR has no result:** its fit did not converge within the 30-minute budget.
+- **SARIMAX was not run.**
+- **ΔEr is the hardest target:** no learned model beats the daily seasonal-naive baseline on validation.
+- **Deep models are first-pass baselines:** one seed per model in the main runs and no hyperparameter search. Gaps of a few tenths of a point are not interpretable. Validation chose their stopping epoch, so only the test split is untouched.
+- **Unequal inputs:** trees receive the known future calendar; deep models see only the past 672 steps.
+- **The academic calendar is reconstructed.** Only the 2026/27 calendar is official, so the non-working-day flag is not verified.
+- **No invoice inside the data range:** the only invoice is dated September 2026 and the data end in February 2026. ΔFacture compares forecast bills with bills computed from measurements, not with real invoices.
+- **The metered series is a sub-meter:** EM_VIRTUAL carries 20 to 90 MWh a month against 101 MWh on the invoice, so amounts are not the school's bill.
+- **Tariff gaps:** time-of-use rates and the exceedance formula are unknown; only the uniform tariff is computed. The sign of reactive energy is ignored.
+- **Model weights were not saved for the deep models:** their predictions are, so the numbers can be recomputed, but a model cannot be queried again without retraining.
+
+**Next steps**, in order of value: obtain a real invoice for a month inside the data range; obtain the official 2022 to 2026 academic calendars; give the deep models the future calendar; add a direct peak or quantile model; complete SARIMAX and a scalable SVR; obtain the time-of-use rates and the exceedance formula.
+
+## Repository map and tags
+
+```text
+configs/               tariff, calendar, split, data and tree-model settings
+docs/                  screenshots, demo data manifest, reference inventory
+experiments/           experiment notes
+notebooks/             exploratory data analysis
+reports/               written reports and result tables (source of the result figures)
+scripts/               audit, ingestion, windows, baselines, tree models
+src/smartgrid/data/        reading, validation, cleaning
+src/smartgrid/features/    calendar, windows, tabular features
+src/smartgrid/models/      baselines, trees and SVR, deep models
+src/smartgrid/evaluation/  metrics and benchmark records
+src/smartgrid/billing/     tariff engine, invoice test, ΔFacture
+src/smartgrid/dashboard/   Streamlit application and launcher
+tests/                 unit and smoke tests
+```
+
+| Tag | Content |
+|---|---|
+| `v0.1-dataset` | Clean dataset and leakage-safe splits |
+| `v0.2-benchmark` | Baselines and tree models |
+| `v1.0-final` | Deep models, billing and the first dashboard. It predates the six-page dashboard and the launcher: use `main` to run the dashboard |
+
+Data audit and analysis: [AUDIT.md](reports/AUDIT.md), [INGESTION.md](reports/INGESTION.md), [EDA.md](reports/EDA.md), [CALENDAR.md](reports/CALENDAR.md), [WINDOWS.md](reports/WINDOWS.md). Models: [BASELINES.md](reports/BASELINES.md), [FORECAST_ML.md](reports/FORECAST_ML.md), [BENCHMARK_SCHEMA.md](reports/BENCHMARK_SCHEMA.md).
+
+## Full reproduction
+
+This rebuilds everything from the start. It needs the raw SInERT exports (CSV and XLSX), which are **not in Git**; place them under `data/raw/` as set in [configs/data.yaml](configs/data.yaml). The deep models also need a GPU.
 
 ```bash
-python -m venv .venv && .venv/Scripts/python -m pip install streamlit plotly pandas numpy pyarrow
-.venv/Scripts/streamlit run src/smartgrid/dashboard/app.py     # Linux/macOS: .venv/bin/streamlit
+python3 -m venv .venv && source .venv/bin/activate
+python -m pip install -e ".[data,eda,ml,dl,dashboard,dev]"
+export PYTHONPATH=src
 ```
 
-Four pages: History, Benchmark arena, Financial, Alerts. It reads local files only (`data/processed/em_virtual.parquet`,
-`reports/benchmark.csv`, `data/predictions/runs/`, `reports/DELTA_FACTURE.csv`) and shows a notice for any that are missing.
-Set `SMARTGRID_ROOT` to point at another checkout. Smoke test: `python -m pytest tests/test_dashboard.py`.
-
-## 11. How to reproduce
-
-**Data.** The raw SInERT exports (about 1.1 GB, CSV and XLSX) are not in Git. They live in `data/raw/` on the compute machine (a university VM) next to the generated `data/processed/` and `data/predictions/` folders; all three are gitignored. Only code, configs and `reports/` are versioned. Run everything from the repository root with `PYTHONPATH=src`, in an environment with numpy, pandas, pyarrow, scikit-learn, xgboost and (for the deep models) torch with a GPU.
-
-Run the stages in this order; each reads the outputs of the one before:
+Run from the repository root, in this order; each stage reads the outputs of the one before. `<rev>` is the Git commit to record.
 
 1. Audit: `python scripts/audit_dataset.py` (see its docstring for `--extract` and `--self-test`)
 2. Ingestion: `python scripts/ingest_dataset.py --splits configs/splits.yaml`
 3. Windows: `python scripts/build_windows.py`
 4. Baselines: `python scripts/run_baselines.py --git-commit <rev>`
-5. Tree models and SVR: `python scripts/run_forecast_ml.py --phase <curve|train|evaluate>`, then `python scripts/report_forecast_ml.py`
-6. Deep models: `python -m smartgrid.models.dl.run --root . --phase all --git-commit <rev>`, then `python -m smartgrid.models.dl.run_v2 --root . --phase all --git-commit <rev>`; `--phase report` renders `FORECAST_DL.md` and `PEAK_SHRINKAGE.md`
-7. Billing: `python -m smartgrid.billing.delta_facture` (writes `reports/DELTA_FACTURE.csv`)
-8. Dashboard: `streamlit run src/smartgrid/dashboard/app.py` (see section 10 for its dependencies)
+5. Tree models and SVR: `python scripts/run_forecast_ml.py --phase curve`, then `--phase train`, then `--phase evaluate`; then `python scripts/report_forecast_ml.py`
+6. Deep models: `python -m smartgrid.models.dl.run --root . --phase all --git-commit <rev>`, then `python -m smartgrid.models.dl.run_v2 --root . --phase all --git-commit <rev>`, then `python -m smartgrid.models.dl.run --root . --phase report`
+7. Billing: `python -m smartgrid.billing.delta_facture`
+8. Dashboard: `python -m smartgrid.dashboard`
 
-Results and their definitions are in the linked `reports/*.md` files; `reports/benchmark.csv` holds every model's metrics.
-
-## 12. Requirement traceability
-
-| ID | Requirement | Official source | Planned evidence |
-|---|---|---|---|
-| SG-02/03 | Ingest, clean, impute | p. 6 | Data-quality report and tests |
-| SG-04 | Behavior and load analysis | p. 6 | Reproducible EDA notebook |
-| SG-05 | 672 x 11 inputs | p. 6 | Shape and leakage tests |
-| SG-06 | Persistence `t-96`/`t-672` | p. 6 | Baseline benchmark |
-| SG-07/08 | Six families and four-output DL | pp. 6-7 | Coverage matrix and output tests |
-| SG-09/10 | Real tariff and predicted/actual bills | p. 7 | Invoice ledger fixture and TND errors |
-| SG-11 | Multi-criteria evaluation | p. 7 | Shared ranking table |
-| SG-12/13 | Dashboard and alerts | pp. 7-8 | Interactive demo |
-| SG-14/15 | Recommendations and weekly defense | p. 8 | Decision log, weekly evidence, final report |
-
-## 13. Sources of truth
-
-1. Current explicit team/supervisor decisions.
-2. `Uses case SG_project_oct2026.pdf`, Project 2, pp. 5-8.
-3. EM24 documentation, STEG contract, and dated invoice for their respective physical/billing facts.
-4. This architecture and later decision records.
-
-If sources conflict, the conflict is recorded and resolved explicitly. No device meaning, tariff rule, data result, or model performance is invented.
+Tests: `python -m pytest`.
